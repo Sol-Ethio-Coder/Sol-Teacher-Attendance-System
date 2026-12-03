@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { onChange, queueSize } from './api.js';
+import { api, onChange, queueSize } from './api.js';
 
 export function useOnline() {
   const [on, setOn] = useState(navigator.onLine);
@@ -44,4 +44,10 @@ export function useAsync(fn, deps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);
   return { ...state, reload: () => setTick((t) => t + 1) };
+}
+
+export function useSyncInfo() {
+  const [info, setInfo] = useState(api.getSyncInfo());
+  useEffect(() => onChange(() => setInfo(api.getSyncInfo())), []);
+  return info;
 }

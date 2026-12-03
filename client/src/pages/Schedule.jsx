@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, ClipboardCheck, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ClipboardCheck, MapPin, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { useAsync } from '../lib/hooks.js';
+import ImportSchedule from '../components/ImportSchedule.jsx';
 import { Empty, Field, Modal, PageHeader, Spinner, useToast } from '../components/ui.jsx';
 import { DAY_NAMES, TYPE, WEEKDAYS, addDays, classKey, classLabel, distinctClasses, parseDate, todayStr, weekStart } from '../lib/utils.js';
 
@@ -61,6 +62,7 @@ export default function Schedule() {
   const stu = useAsync(() => api.get('/students'), []);
   const [week, setWeek] = useState(weekStart(todayStr()));
   const [edit, setEdit] = useState(null);
+  const [imp, setImp] = useState(false);
   const classes = distinctClasses(stu.data || []);
   const today = todayStr();
   const range = `${parseDate(week).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} – ${parseDate(addDays(week, 4)).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
@@ -73,6 +75,7 @@ export default function Schedule() {
   return (
     <>
       <PageHeader title="Weekly schedule" subtitle="Classroom lessons and ICT Lab sessions, Monday to Friday">
+        <button className="btn-ghost" onClick={() => setImp(true)}><Upload size={16} /> Import Excel</button>
         <button className="btn-primary" onClick={() => setEdit({ dayOfWeek: 1 })}><Plus size={16} /> Add session</button>
       </PageHeader>
       <div className="mb-4 flex items-center gap-2">
@@ -115,6 +118,7 @@ export default function Schedule() {
         </div>
       )}
       {edit && <SessionForm session={edit} classes={classes} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); sess.reload(); }} />}
+      {imp && <ImportSchedule sessions={sess.data || []} students={stu.data || []} onClose={() => setImp(false)} onDone={() => { setImp(false); sess.reload(); }} />}
     </>
   );
 }

@@ -69,6 +69,7 @@ export default function Reports() {
         </div>
       </div>
 
+      {d?.offline && <p className="mb-4 rounded-lg bg-sol-50 px-4 py-2.5 text-sm text-sol-600 dark:bg-sol-600/20 dark:text-sol-300">Offline: built from the data saved on this device (attendance from {d.coverage} onward).</p>}
       {rep.loading ? <Spinner label="Building report" /> : rep.error ? <div className="card"><Empty title="Report unavailable">{rep.error}</Empty></div> : !d.records.length ? (
         <div className="card"><Empty icon={FileBarChart} title="No attendance in this period">Change the dates or filters, or take attendance first.</Empty></div>
       ) : (

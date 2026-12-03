@@ -33,6 +33,23 @@ r.post('/', async (req, res) => {
   res.status(201).json(doc);
 });
 
+// Schedule import (Excel): skips recurring sessions that already exist (same class, day, start time, subject)
+r.post('/bulk', async (req, res) => {
+  const list = Array.isArray(req.body.sessions) ? req.body.sessions.slice(0, 500) : [];
+  const invalid = [], good = [];
+  list.forEach((x, i) => { const { data, error } = parse(x); error ? invalid.push({ row: i + 1, reason: error }) : good.push(data); });
+  const key = (s) => [s.grade, s.section, s.dayOfWeek, s.startTime, s.subject.toLowerCase()].join('|');
+  const have = new Set((await Session.find({ date: '' }).select('grade section dayOfWeek startTime subject').lean()).map(key));
+  const fresh = []; let skipped = 0;
+  for (const s of good) {
+    if (!s.date) { const k = key(s); if (have.has(k)) { skipped++; continue; } have.add(k); }
+    fresh.push({ ...s, createdBy: req.user.id });
+  }
+  if (fresh.length) await Session.insertMany(fresh);
+  await logActivity(req.user, `Imported ${fresh.length} sessions from Excel`);
+  res.json({ created: fresh.length, skipped, invalid });
+});
+
 r.put('/:id', async (req, res) => {
   const { data, error } = parse(req.body);
   if (error) return res.status(400).json({ message: error });

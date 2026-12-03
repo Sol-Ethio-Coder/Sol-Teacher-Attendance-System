@@ -1,13 +1,19 @@
-// Offline-first API layer. Everything is kept in localStorage:
-//  - sta:cache:<url>  last good copy of every GET (students, sessions, dashboard...)
-//  - sta:sheet:<session>|<date>  attendance saved on this device
-//  - sta:queue  attendance waiting to be synced; flushed automatically when back online
-import { todayStr } from './utils.js';
+// Offline-first API layer. Everything lives in localStorage:
+//  - sta:db:*       full copy of students, schedule and recent attendance (downloaded by syncAll)
+//  - sta:sheet:*    registers saved on this device (newest data wins over the downloaded copy)
+//  - sta:queue      registers waiting to upload; flushed automatically when back online
+//  - sta:cache:*    last copy of students / schedule / profile
+// Offline, the dashboard, registers and reports are rebuilt from this data (see offline.js).
+import { addDays, todayStr } from './utils.js';
+import { buildDashboard, buildReport, buildSheet } from './offline.js';
 
 const BASE = (import.meta.env.VITE_API_URL || '') + '/api';
-const K = { token: 'sta:token', user: 'sta:user', queue: 'sta:queue', cache: 'sta:cache:', sheet: 'sta:sheet:' };
+const K = { token: 'sta:token', user: 'sta:user', queue: 'sta:queue', cache: 'sta:cache:', sheet: 'sta:sheet:', db: 'sta:db:' };
+const CACHEABLE = ['/students', '/sessions', '/auth/me'];
+const OFFLINE_MSG = 'You are offline and the offline data has not been downloaded yet. Connect to the internet once and it downloads automatically.';
+
 const read = (k, def) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? def; } catch { return def; } };
-const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn('Local storage is full', e); } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { console.warn('Local storage is full', e); return false; } };
 
 const bus = new EventTarget();
 const emit = () => bus.dispatchEvent(new Event('change'));
@@ -18,7 +24,7 @@ export const getUser = () => read(K.user, null);
 export const setSession = (token, user) => { if (token) localStorage.setItem(K.token, token); write(K.user, user); };
 export const clearSession = () => {
   localStorage.removeItem(K.token); localStorage.removeItem(K.user);
-  Object.keys(localStorage).filter((k) => k.startsWith(K.cache)).forEach((k) => localStorage.removeItem(k));
+  Object.keys(localStorage).filter((k) => k.startsWith(K.cache) || k.startsWith(K.db)).forEach((k) => localStorage.removeItem(k));
 };
 
 async function raw(method, url, body) {
@@ -36,14 +42,73 @@ async function raw(method, url, body) {
   return data;
 }
 
-// GET: network first, falls back to the copy on this device when offline
+// ---- offline database ----
+function allSheets() {
+  const out = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k || !k.startsWith(K.sheet)) continue;
+    const [session, date] = k.slice(K.sheet.length).split('|');
+    const v = read(k, null);
+    if (v) out.push({ session, date, records: v.records || {}, synced: !!v.synced });
+  }
+  return out;
+}
+function loadDb() {
+  const meta = read(K.db + 'meta', null);
+  return meta ? { ...meta, students: read(K.db + 'students', []), sessions: read(K.db + 'sessions', []), records: read(K.db + 'records', []) } : null;
+}
+function offlineAnswer(url) {
+  const db = loadDb();
+  if (!db) return undefined;
+  const [path, qs = ''] = url.split('?');
+  const q = new URLSearchParams(qs);
+  if (path === '/students') return db.students;
+  if (path === '/sessions') return db.sessions;
+  if (path === '/dashboard') return buildDashboard(db, allSheets(), q.get('date') || todayStr());
+  if (path === '/attendance/sheet' && q.get('session') && q.get('date')) return buildSheet(db, allSheets(), q.get('session'), q.get('date'));
+  if (path === '/reports' && q.get('from') && q.get('to'))
+    return buildReport(db, allSheets(), { from: q.get('from'), to: q.get('to'), grade: q.get('grade'), section: q.get('section'), type: q.get('type') || 'all' });
+  return undefined;
+}
+
+export function getSyncInfo() {
+  const m = read(K.db + 'meta', null);
+  return m ? { at: m.at, from: m.from, students: read(K.db + 'students', []).length, sessions: read(K.db + 'sessions', []).length, records: read(K.db + 'records', []).length } : null;
+}
+
+// Download everything needed to work offline. Call after sign-in, on reconnect and now and then.
+async function syncAll() {
+  if (!navigator.onLine || !getToken()) throw new Error('Connect to the internet to update the offline data.');
+  const d = await raw('GET', '/sync');
+  const save = (records, from) =>
+    write(K.db + 'students', d.students) && write(K.db + 'sessions', d.sessions) && write(K.db + 'records', records) && write(K.db + 'meta', { at: Date.now(), from });
+  let records = d.records, from = d.from;
+  if (!save(records, from)) {            // device is short on space: keep only the last 45 days
+    from = addDays(todayStr(), -45);
+    records = records.filter((r) => r[1] >= from);
+    if (!save(records, from)) throw new Error('This device has no storage space left for offline data.');
+  }
+  write(K.cache + '/students', d.students); write(K.cache + '/sessions', d.sessions);
+  allSheets().filter((s) => s.synced).forEach((s) => localStorage.removeItem(`${K.sheet}${s.session}|${s.date}`)); // already in the download
+  emit();
+  return { students: d.students.length, sessions: d.sessions.length, records: records.length };
+}
+
+// GET: network first; offline it is answered from the data on this device
 async function get(url) {
-  try { const d = await raw('GET', url); write(K.cache + url, d); return d; }
-  catch (e) {
+  try {
+    const d = await raw('GET', url);
+    if (CACHEABLE.includes(url)) write(K.cache + url, d);
+    if ((url === '/students' || url === '/sessions') && read(K.db + 'meta', null)) write(K.db + url.slice(1), d);
+    return d;
+  } catch (e) {
     if (e.status) throw e;
+    const off = offlineAnswer(url);
+    if (off !== undefined) return off;
     const c = read(K.cache + url, undefined);
     if (c !== undefined) return c;
-    throw new Error('You are offline and this has not been saved on this device yet.');
+    throw new Error(OFFLINE_MSG);
   }
 }
 const mutate = (m) => async (url, body) => {
@@ -94,15 +159,4 @@ async function flushQueue() {
   return done;
 }
 
-// Pre-load what a teacher needs for the day so the app keeps working without internet
-async function prefetch() {
-  if (!navigator.onLine || !getToken()) return;
-  const date = todayStr();
-  try {
-    await Promise.all([get('/students'), get('/sessions')]);
-    const dash = await get(`/dashboard?date=${date}`);
-    await Promise.all((dash.todaySessions || []).map((s) => get(`/attendance/sheet?session=${s._id}&date=${date}`)));
-  } catch { /* offline or signed out */ }
-}
-
-export const api = { get, post: mutate("POST"), put: mutate("PUT"), del: mutate("DELETE"), saveAttendance, flushQueue, prefetch, getLocalSheet };
+export const api = { get, post: mutate('POST'), put: mutate('PUT'), del: mutate('DELETE'), saveAttendance, flushQueue, syncAll, getSyncInfo, getLocalSheet };

@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { BarChart3, CalendarDays, CloudOff, ClipboardCheck, LayoutDashboard, LogOut, Menu, Moon, RefreshCw, ShieldCheck, Sun, Users, X } from 'lucide-react';
 import { useAuth, useTheme } from '../context.jsx';
 import { api } from '../lib/api.js';
-import { useOnline, usePending } from '../lib/hooks.js';
+import { useOnline, usePending, useSyncInfo } from '../lib/hooks.js';
 import { useToast } from './ui.jsx';
 import Logo from './Logo.jsx';
 import Footer from './Footer.jsx';
@@ -22,17 +22,30 @@ export default function Layout() {
   const toast = useToast();
   const [open, setOpen] = useState(false);
 
-  // Background sync: pre-load data for offline use, push queued attendance when connected
+  const info = useSyncInfo();
+  const [syncing, setSyncing] = useState(false);
+  const busy = useRef(false);
+
+  // Upload saved registers, then download the latest data so everything works offline
+  const sync = async (manual = false) => {
+    if (busy.current) return;
+    busy.current = true; setSyncing(true);
+    try {
+      const sent = await api.flushQueue();
+      if (sent) toast(`Uploaded ${sent} saved register${sent > 1 ? 's' : ''}`);
+      const r = await api.syncAll();
+      if (manual) toast(`Offline data ready: ${r.students} students, ${r.sessions} sessions, ${r.records} attendance records`);
+    } catch (e) { if (manual) toast(e.message, 'error'); }
+    busy.current = false; setSyncing(false);
+  };
+
   useEffect(() => {
-    const sync = async () => {
-      const n = await api.flushQueue();
-      if (n) toast(`Synced ${n} saved register${n > 1 ? 's' : ''} to the server`);
-      api.prefetch();
-    };
-    sync();
-    window.addEventListener('online', sync);
-    const t = setInterval(() => api.flushQueue(), 30000);
-    return () => { window.removeEventListener('online', sync); clearInterval(t); };
+    sync();                                              // right after sign-in / opening the app
+    const onOnline = () => sync();
+    window.addEventListener('online', onOnline);
+    const t = setInterval(() => api.flushQueue(), 30000); // push saved registers quickly
+    const t2 = setInterval(() => sync(), 10 * 60 * 1000); // refresh the offline copy
+    return () => { window.removeEventListener('online', onOnline); clearInterval(t); clearInterval(t2); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -77,6 +90,10 @@ export default function Layout() {
               <RefreshCw size={13} className={online ? 'animate-spin' : ''} /> {pending} to sync
             </button>
           )}
+          <button onClick={() => sync(true)} disabled={!online || syncing} className="btn-ghost !min-h-[36px] !px-3" title={info ? `Offline data saved ${new Date(info.at).toLocaleString()}` : 'Download data for offline use'}>
+            <RefreshCw size={15} className={syncing ? 'animate-spin' : ''} />
+            <span className="hidden sm:inline">{syncing ? 'Syncing…' : info ? `Synced ${new Date(info.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Sync now'}</span>
+          </button>
           <InstallButton className="btn-ghost !min-h-[36px] !px-3" />
           <button className="btn-icon" onClick={toggle} aria-label="Toggle dark mode">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
         </header>

@@ -38,6 +38,21 @@ r.get('/dashboard', async (req, res) => {
   });
 });
 
+// One-call download for offline use: students, schedule and recent attendance (compact rows)
+r.get('/sync', async (req, res) => {
+  const days = Math.min(Math.max(parseInt(req.query.days) || 180, 7), 400);
+  const from = addDays(new Date().toISOString().slice(0, 10), -days);
+  const [students, sessions, recs] = await Promise.all([
+    Student.find().sort({ grade: 1, section: 1, name: 1 }).collation({ locale: 'en', numericOrdering: true }).lean(),
+    Session.find().sort({ dayOfWeek: 1, startTime: 1 }).lean(),
+    Attendance.find({ date: { $gte: from } }).select('session student date status note').limit(80000).lean(),
+  ]);
+  res.json({
+    serverTime: Date.now(), from, students, sessions,
+    records: recs.map((x) => [String(x.session), x.date, String(x.student), x.status, x.note || '']),
+  });
+});
+
 r.get('/reports', async (req, res) => {
   const { from, to, grade, section, type } = req.query;
   if (!isDate(from) || !isDate(to) || from > to) return res.status(400).json({ message: 'Choose a valid date range' });

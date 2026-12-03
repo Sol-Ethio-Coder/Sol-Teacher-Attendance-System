@@ -29,6 +29,7 @@ export default function Dashboard() {
         <Link to="/attendance" className="btn-primary"><ClipboardCheck size={16} /> Take attendance</Link>
       </PageHeader>
 
+      {d.offline && <p className="mb-4 rounded-lg bg-sol-50 px-4 py-2.5 text-sm text-sol-600 dark:bg-sol-600/20 dark:text-sol-300">Offline: showing the data saved on this device. The activity log needs internet.</p>}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {stats.map(([label, value, Icon, sub]) => (
           <div key={label} className="card p-4">
